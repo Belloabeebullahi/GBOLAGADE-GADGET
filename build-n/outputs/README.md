@@ -41,9 +41,29 @@ stripe listen --forward-to localhost:3000/api/webhooks/stripe
 
 Copy the `whsec_...` value it prints into `STRIPE_WEBHOOK_SECRET` in `.env`, then restart the server and keep Stripe CLI running while testing. The webhook signature is checked before payment/order records are updated.
 
+## Send website feedback to your Gmail inbox
+
+The footer has links to X, Facebook and Instagram, plus a feedback form that asks only for an email address and message. The server sends feedback using Resend, an email delivery service; Gmail is the inbox receiving the message. The Resend API key stays on the server and must never be placed in browser code or shared in chat.
+
+1. Create a Resend account and verify `1325pc050@gmail.com` as the account email.
+2. In Resend, create an API key and copy it once. Keep it private.
+3. Open the existing `.env` file in this `outputs` folder. Add these lines at the bottom, replacing `re_your_real_key_here` with your API key:
+
+   ```text
+   RESEND_API_KEY=re_your_real_key_here
+   FEEDBACK_TO=1325pc050@gmail.com
+   FEEDBACK_FROM=Gbolagade Gadgets <onboarding@resend.dev>
+   ```
+
+   Keep your existing Stripe lines in `.env`; do not replace the whole file. Resend's test sender is intended for testing with the email address registered to your Resend account. For sending to other people or broader use, verify a domain you own in Resend and use an address on that verified domain for `FEEDBACK_FROM`.
+4. Save `.env`, stop the server in PowerShell with **Ctrl + C**, then start it again with `node server.js`.
+5. Open the shop, scroll to the footer, and send a short test message using an email address you can check. Look in Gmail Inbox and Spam. Replies to the message will go to the email the customer entered.
+
+The form shows a sending message, then success or a clear error if the mail service is not configured. The API limits repeated submissions to reduce spam. Never paste your Resend API key into a chat or public website.
+
 ## Password resets
 
-The reset flow creates a single-use link that expires after 30 minutes. Because this local app has no email delivery account configured, it prints the link in the PowerShell window running the server. Open that link in the same browser. For a public launch, connect a transactional email provider and send reset links by email instead; do not expose them in server logs or responses.
+The reset flow creates a single-use link that expires after 30 minutes. It prints the link in the PowerShell window running the server; the separate feedback-email setup does not change password-reset delivery. Open that link in the same browser. Before a public launch, connect the reset flow to a transactional email provider and stop printing reset links to server logs or responses.
 
 ## How the pieces communicate
 
@@ -67,6 +87,7 @@ The browser displays the pages and sends requests such as `GET /api/products` or
 - Product photo upload (JPG/PNG/WebP up to 3 MB), product details including colors and compatible model/version, stock quantity, and order-status changes.
 - Input checks, loading feedback, friendly error/success messages, and responsive storefront/back office layouts.
 - Stripe test Checkout integration and optional signed webhook handling.
+- Footer social links and a server delivered feedback form for customer suggestions and enquiries.
 
 ## Current scope and deployment
 
