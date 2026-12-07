@@ -1,5 +1,9 @@
 # Gbolagade Gadgets
 
+## Hosting this app on GitHub + Vercel with Supabase
+
+For the beginner-friendly hosted setup, follow [SETUP-SUPABASE-VERCEL.md](SETUP-SUPABASE-VERCEL.md). The deployed app uses Supabase for hosted accounts and store data, and Vercel for the pages and API. The original `node server.js` instructions below are for the local SQLite copy on your computer.
+
 This is a small, real web application that runs on your computer. It keeps the current purple storefront design and serves the customer shop and the separate restricted back office from one local address.
 
 ## Why this technology

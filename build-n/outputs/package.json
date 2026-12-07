@@ -1,0 +1,9 @@
+{
+  "name": "gbolagade-gadgets",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.90.0"
+  }
+}
