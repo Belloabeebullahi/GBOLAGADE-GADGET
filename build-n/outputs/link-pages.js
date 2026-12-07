@@ -1,0 +1,13 @@
+const fs=require('node:fs');
+let s=fs.readFileSync('index.html','utf8');
+s=s.replace('Demo storefront — checkout uses fictional payment only.','Secure checkout uses Stripe test mode. No real money is charged.');
+const a=s.indexOf('<script>'),b=s.indexOf('</script>',a)+9;
+if(a<0||b<9)throw Error('Storefront script was not found');
+s=s.slice(0,a)+'<script src="/storefront.js"></script>'+s.slice(b);
+fs.writeFileSync('index.html',s);
+let admin=fs.readFileSync('admin.html','utf8');
+const aa=admin.indexOf('<script>'),ab=admin.indexOf('</script>',aa)+9;
+if(aa<0||ab<9)throw Error('Admin script was not found');
+admin=admin.slice(0,aa)+'<script src="/admin-app.js"></script>'+admin.slice(ab);
+admin=admin.replace('Demo back office<br>Products and order data are saved in this browser.','Restricted admin area<br>Product and order changes save to the store database.');
+fs.writeFileSync('admin.html',admin);
