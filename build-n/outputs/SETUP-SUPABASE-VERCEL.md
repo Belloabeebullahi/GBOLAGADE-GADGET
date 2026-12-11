@@ -29,7 +29,7 @@ In Vercel open your project → **Settings → Environment Variables**. Add each
 | `SUPABASE_PUBLISHABLE_KEY` | The Publishable key (or the older `anon` key) |
 | `SUPABASE_SECRET_KEY` | The Secret key (or the older `service_role` key) |
 
-The secret key must stay in Vercel. Never put it in a web page, GitHub, or a message. After adding the values, go to **Deployments**, open the latest deployment menu, and choose **Redeploy**. The health address should now say `database: Supabase` instead of `setup required`: `https://your-site.vercel.app/api/health`.
+The secret key must stay in Vercel. Never put it in a web page, GitHub, or a message. `SUPABASE_URL` must be the base **Project URL** (for example, `https://your-project.supabase.co`), not the Data API URL ending in `/rest/v1`. After adding the values, go to **Deployments**, open the latest deployment menu, and choose **Redeploy**. The health address should say `ok: true` and `database: connected`: `https://your-site.vercel.app/api/health`.
 
 ## Part 4: Make your first admin account
 
@@ -50,11 +50,14 @@ The secret key must stay in Vercel. Never put it in a web page, GitHub, or a mes
 Add these in Vercel **Settings → Environment Variables**, then redeploy:
 
 - `STRIPE_SECRET_KEY` = your Stripe **test-mode** secret key beginning with `sk_test_`.
+- `STRIPE_WEBHOOK_SECRET` = the signing secret for the Stripe test webhook you add below (begins with `whsec_`).
 - `RESEND_API_KEY` = your Resend API key.
 - `FEEDBACK_TO` = `1325pc050@gmail.com`.
 - `FEEDBACK_FROM` = a sender address Resend has approved, such as `Gbolagade Gadgets <onboarding@resend.dev>` while testing.
 
-The app does not charge a real card with a Stripe test key. The reset-password and email-confirmation links also need the Vercel website address added under Supabase Authentication URL Configuration.
+To create the Stripe test webhook, open Stripe Dashboard and turn **Test mode** on. Go to **Developers → Webhooks → Add endpoint**, enter `https://your-site.vercel.app/api/stripe/webhook`, and select `checkout.session.completed` and `checkout.session.async_payment_succeeded`. Open the new endpoint and copy its **Signing secret** into Vercel as `STRIPE_WEBHOOK_SECRET`, then redeploy. Keep both Stripe values private. The app also checks payment with Stripe after the customer returns to the shop; the webhook lets Stripe securely update the order if the customer closes the page before returning.
+
+The app does not charge real money while `STRIPE_SECRET_KEY` begins with `sk_test_`. The reset-password and email-confirmation links also need the Vercel website address added under Supabase Authentication URL Configuration.
 
 ## Important: your old local records
 

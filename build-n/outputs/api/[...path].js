@@ -1,10 +1,22 @@
 import { createClient } from '@supabase/supabase-js';
 import crypto from 'node:crypto';
 
-const url = process.env.SUPABASE_URL;
+// Supabase's Project URL is the base URL. If someone copied the Data API URL
+// (which ends in /rest/v1), remove that suffix before initializing the SDK.
+const configuredUrl = process.env.SUPABASE_URL;
+const url = (() => {
+  if (!configuredUrl) return '';
+  try {
+    const parsed = new URL(configuredUrl.trim());
+    if (!['https:', 'http:'].includes(parsed.protocol)) return configuredUrl.trim();
+    if (/^\/rest\/v1\/?$/i.test(parsed.pathname)) parsed.pathname = '';
+    return parsed.toString().replace(/\/$/, '');
+  } catch { return configuredUrl.trim(); }
+})();
 const publicKey = process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY;
 const secretKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
 const stripeKey = process.env.STRIPE_SECRET_KEY;
+const stripeWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
 const json = (res, status, value) => { res.status(status).setHeader('Content-Type','application/json; charset=utf-8'); res.end(JSON.stringify(value)); };
 const fail = (status, message) => Object.assign(new Error(message), { status });
 function clients() {
@@ -15,6 +27,16 @@ function clients() {
   };
 }
 async function body(req) { if(req.body!==undefined){if(typeof req.body==='object')return req.body;try{return JSON.parse(req.body||'{}')}catch{throw fail(400,'Invalid request data.')}}let data=''; for await (const part of req) { data+=part; if(data.length>5_000_000) throw fail(413,'Request is too large.'); } try{return data?JSON.parse(data):{};}catch{throw fail(400,'Invalid request data.');} }
+async function rawBody(req) { let data=Buffer.alloc(0); for await (const part of req) { data=Buffer.concat([data,Buffer.isBuffer(part)?part:Buffer.from(part)]); if(data.length>5_000_000) throw fail(413,'Request is too large.'); } return data; }
+function origin(req) {
+  const vercelHost=process.env.VERCEL_PROJECT_PRODUCTION_URL||process.env.VERCEL_URL;
+  const host=vercelHost||req.headers['x-forwarded-host']||req.headers.host;
+  if(!host||/[\s/@]/.test(String(host)))throw fail(400,'Could not determine the website address.');
+  const forwarded=String(req.headers['x-forwarded-proto']||'').split(',')[0].trim();
+  const protocol=vercelHost?'https':(forwarded||((host.startsWith('localhost')||host.startsWith('127.0.0.1'))?'http':'https'));
+  if(!['https','http'].includes(protocol))throw fail(400,'Could not determine the website address.');
+  return `${protocol}://${host}`;
+}
 async function current(req, admin=false) {
   const token=String(req.headers.authorization||'').replace(/^Bearer\s+/i,''); if(!token) throw fail(401,'Please sign in.');
   const {anon,db}=clients(); const {data,error}=await anon.auth.getUser(token); if(error||!data.user)throw fail(401,'Your session expired. Please sign in again.');
@@ -26,10 +48,41 @@ async function current(req, admin=false) {
 function profileUser(user,profile){return {id:user.id,email:user.email,name:profile.name,phone:profile.phone,address:profile.address,role:profile.role};}
 function product(row){return {...row,oldPrice:row.old_price,versionType:row.version_type,colors:Array.isArray(row.colors)?row.colors:[]};}
 async function stripe(path,method='GET',form){if(!stripeKey||!stripeKey.startsWith('sk_test_'))throw fail(503,'Stripe test payments are not configured. Add a Stripe test secret key in Vercel.');const r=await fetch('https://api.stripe.com/v1/'+path,{method,headers:{Authorization:'Bearer '+stripeKey,...(form?{'Content-Type':'application/x-www-form-urlencoded'}:{})},body:form});const v=await r.json();if(!r.ok)throw fail(502,v.error?.message||'Payment provider error.');return v;}
+function validStripeSignature(raw,header){
+  if(!stripeWebhookSecret||!header)return false;
+  const parts=String(header).split(',').map(x=>x.split('='));
+  const timestamp=parts.find(([k])=>k==='t')?.[1],signatures=parts.filter(([k])=>k==='v1').map(([,v])=>v);
+  if(!timestamp||!signatures.length||Math.abs(Date.now()/1000-Number(timestamp))>300)return false;
+  const expected=crypto.createHmac('sha256',stripeWebhookSecret).update(`${timestamp}.${raw}`).digest();
+  return signatures.some(sig=>{try{const actual=Buffer.from(sig,'hex');return actual.length===expected.length&&crypto.timingSafeEqual(actual,expected)}catch{return false}});
+}
+async function stripeWebhook(req,res){
+  if(!stripeWebhookSecret)throw fail(503,'Stripe webhook is not configured yet.');
+  const raw=await rawBody(req);
+  if(!validStripeSignature(raw,req.headers['stripe-signature']))throw fail(400,'Stripe signature could not be verified.');
+  let event;try{event=JSON.parse(raw.toString('utf8'))}catch{throw fail(400,'Invalid Stripe event.');}
+  if(['checkout.session.completed','checkout.session.async_payment_succeeded'].includes(event.type)){
+    const session=event.data?.object;
+    if(session?.payment_status==='paid'){
+      const {db}=clients();
+      const {data:payment,error}=await db.from('payments').select('id').eq('provider_session',session.id).maybeSingle();
+      if(error)throw error;
+      if(payment){const {error:markError}=await db.rpc('mark_store_payment_paid',{p_payment_id:payment.id});if(markError)throw markError;}
+    }
+  }
+  return json(res,200,{received:true});
+}
 async function route(req,res){
   const p=new URL(req.url,'https://local').pathname.replace(/\/$/,'')||'/',m=req.method;
+  if(m==='POST'&&p==='/api/stripe/webhook')return stripeWebhook(req,res);
+  if(m==='GET'&&p==='/api/health'){
+    if(!url||!publicKey||!secretKey)return json(res,200,{ok:false,database:'setup-required',payments:stripeKey?.startsWith('sk_test_')?'test-ready':'setup-required',stripeWebhook:stripeWebhookSecret?'configured':'setup-required'});
+    const {db}=clients();
+    const {error}=await db.from('products').select('id',{head:true,count:'exact'});
+    if(error){const badUrl=error.code==='PGRST125';return json(res,503,{ok:false,database:badUrl?'invalid-project-url':'connection-error',message:badUrl?'SUPABASE_URL appears to contain the Data API path. Use the Project URL from Supabase instead.':error.message,payments:stripeKey?.startsWith('sk_test_')?'test-ready':'setup-required',stripeWebhook:stripeWebhookSecret?'configured':'setup-required'});}
+    return json(res,200,{ok:true,database:'connected',payments:stripeKey?.startsWith('sk_test_')?'test-ready':'setup-required',stripeWebhook:stripeWebhookSecret?'configured':'setup-required'});
+  }
   const {anon,db}=clients();
-  if(m==='GET'&&p==='/api/health')return json(res,200,{ok:true,database:'Supabase',payments:stripeKey?.startsWith('sk_test_')?'test-ready':'setup-required'});
   if(m==='POST'&&p==='/api/feedback'){
     const b=await body(req),email=String(b.email||'').trim().toLowerCase(),message=String(b.message||'').trim();
     if(b.website)return json(res,200,{ok:true,message:'Thanks. Your message has been sent.'});
@@ -40,14 +93,14 @@ async function route(req,res){
   if(m==='GET'&&p==='/api/products'){const {data,error}=await db.from('products').select('*').eq('active',true).order('id',{ascending:false});if(error)throw error;return json(res,200,{products:(data||[]).map(product)});}
   if(m==='POST'&&p==='/api/auth/register'){
     const b=await body(req);if(!b.name?.trim()||!/^\S+@\S+\.\S+$/.test(b.email||'')||String(b.password||'').length<10)throw fail(400,'Enter your name, a valid email, and a password with at least 10 characters.');
-    const {data,error}=await anon.auth.signUp({email:b.email.trim().toLowerCase(),password:b.password,options:{data:{name:b.name.trim()},emailRedirectTo:`${new URL(req.url,'https://localhost').origin}/`}});if(error)throw fail(400,error.message);
+    const {data,error}=await anon.auth.signUp({email:b.email.trim().toLowerCase(),password:b.password,options:{data:{name:b.name.trim()},emailRedirectTo:`${origin(req)}/`}});if(error)throw fail(400,error.message);
     if(data.session)return json(res,201,{session:data.session,user:data.user});return json(res,201,{message:'Account created. Check your email to confirm it, then sign in.'});
   }
   if(m==='POST'&&p==='/api/auth/login'){
     const b=await body(req),{data,error}=await anon.auth.signInWithPassword({email:String(b.email||'').trim().toLowerCase(),password:String(b.password||'')});if(error||!data.session)throw fail(401,'Email or password is incorrect, or your email is not confirmed.');
     const {data:prof,error:e}=await db.from('profiles').select('*').eq('id',data.user.id).maybeSingle();if(e||!prof?.active){await anon.auth.signOut(data.session.access_token);throw fail(403,'This account is unavailable.');}return json(res,200,{session:data.session,user:profileUser(data.user,prof)});
   }
-  if(m==='POST'&&p==='/api/auth/forgot'){const b=await body(req);const {error}=await anon.auth.resetPasswordForEmail(String(b.email||'').trim().toLowerCase(),{redirectTo:`${new URL(req.url,'https://localhost').origin}/?reset=1`});if(error)throw fail(400,error.message);return json(res,200,{message:'If that email has an account, a password reset link has been sent.'});}
+  if(m==='POST'&&p==='/api/auth/forgot'){const b=await body(req);const {error}=await anon.auth.resetPasswordForEmail(String(b.email||'').trim().toLowerCase(),{redirectTo:`${origin(req)}/?reset=1`});if(error)throw fail(400,error.message);return json(res,200,{message:'If that email has an account, a password reset link has been sent.'});}
   if(m==='POST'&&p==='/api/auth/reset'){const b=await body(req),token=String(b.access_token||'');if(!token||String(b.password||'').length<10)throw fail(400,'Open the password reset link from your email and enter a password with at least 10 characters.');const r=await fetch(`${url}/auth/v1/user`,{method:'PUT',headers:{apikey:publicKey,Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({password:b.password})}),result=await r.json();if(!r.ok)throw fail(400,result.msg||result.message||'The password reset link is invalid or expired.');return json(res,200,{message:'Password updated. Please sign in.'});}
   if(m==='POST'&&p==='/api/auth/refresh'){const b=await body(req);const {data,error}=await anon.auth.refreshSession({refresh_token:String(b.refresh_token||'')});if(error||!data.session)throw fail(401,'Your session expired. Please sign in again.');return json(res,200,{session:data.session});}
   if(m==='POST'&&p==='/api/auth/logout'){const token=String(req.headers.authorization||'').replace(/^Bearer\s+/i,'');if(token)await fetch(`${url}/auth/v1/logout`,{method:'POST',headers:{apikey:publicKey,Authorization:`Bearer ${token}`}});return json(res,200,{ok:true});}
@@ -98,4 +151,5 @@ async function route(req,res){
   }
   throw fail(404,'API route not found.');
 }
+export const config={api:{bodyParser:false}};
 export default async function handler(req,res){try{await route(req,res);}catch(e){console.error(e);json(res,e.status||500,{error:e.status?e.message:'Something went wrong. Please try again.'});}}
